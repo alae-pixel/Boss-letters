@@ -40,7 +40,6 @@ const url = 'http://' + ip + ':' + port;
 console.log('\n🐾  Scan to get your secret letter:\n');
 qrcode.generate(url, { small: true });
 console.log('\n    ' + url);
-console.log('    Admin desk: ' + url + '/admin\n');
 if (all.length > 1 && !process.argv[2]) {
   console.log('    Other addresses on this laptop: ' + all.slice(1).map((a) => a.address + ' (' + a.name + ')').join(', '));
   console.log('    If phones cannot connect, try one of them: npm run qr -- <IP>\n');

@@ -1,4 +1,4 @@
-/* visitor.js — the visitor's phone: register, open the envelope, prove the mission, ask for a swap. */
+/* visitor.js — the visitor's phone: register, open the envelope, answer the mission, swap once. */
 (function () {
   'use strict';
 
@@ -12,7 +12,6 @@
   var current = 'loading';
   var busy = false;
   var hideTimer = null;
-  var pollTimer = null;
   var typingTimer = null;
   var proofBuiltFor = '';
 
@@ -42,7 +41,7 @@
 
   function loadMe(first) {
     return BX.api('GET', 'api/me', undefined, idHeader()).then(function (r) {
-      if (r.ok) { accept(r.data.visitor, first); startPoll(); return; }
+      if (r.ok) { accept(r.data.visitor, first); return; }
       if (r.status === 404) { forget(!first); return; }
       if (first) {
         show('loading');
@@ -55,7 +54,6 @@
   function forget(announce) {
     BX.store.del(KEY_ID); BX.store.del(KEY_OPENED); BX.store.del(KEY_DRAFT); BX.store.del(KEY_SEEN);
     me = null; proofBuiltFor = '';
-    stopPoll();
     show('welcome');
     if (announce) BX.toast(BX.t('event_reset'));
   }
@@ -92,7 +90,6 @@
       busy = false; $('register-btn').disabled = false;
       if (!r.ok) { errEl.textContent = BX.errText(r); errEl.hidden = false; return; }
       accept(r.data.visitor, true);
-      startPoll();
     });
   });
   $('name').addEventListener('input', function () { $('name-error').hidden = true; });
@@ -125,11 +122,7 @@
     $('letter-stamp').innerHTML = '';
     $('letter-to').textContent = BX.t('letter_to', { name: me.name });
     $('letter-text').textContent = missionText(m);
-    var proof = '';
-    if (m) {
-      if (m.proofType === 'answers') proof = m.proofCount === 1 ? BX.t('proof_answers_1') : BX.t('proof_answers', { n: m.proofCount });
-      else proof = BX.t('proof_' + m.proofType);
-    }
+    var proof = m ? (m.proofCount === 1 ? BX.t('proof_answers_1') : BX.t('proof_answers', { n: m.proofCount })) : '';
     $('letter-proof').textContent = proof;
   }
 
@@ -173,16 +166,11 @@
   });
 
   /* ---------- Agent screen ---------- */
-  function bubbleKey() {
-    if (me.swap === 'pending') return 'boss_swap';
-    if (me.status === 'assigned' && me.swap === 'denied') return 'boss_swap_denied';
-    return 'boss_' + me.status;
-  }
+  function bubbleKey() { return 'boss_' + me.status; }
 
   var POSE = {
-    boss_welcome: 'front', boss_assigned: 'front', boss_verified: 'front', boss_swap_denied: 'front',
-    boss_envelope: 'tilt', boss_reveal: 'tilt', boss_caught: 'tilt',
-    boss_pending: 'side', boss_rejected: 'side', boss_swap: 'side'
+    boss_welcome: 'front', boss_assigned: 'front', boss_done: 'front',
+    boss_envelope: 'tilt', boss_reveal: 'tilt'
   };
 
   function setBubble(key) {
@@ -204,31 +192,34 @@
     else setBubble(bubbleKey());
     $('agent-bubble').textContent = BX.t($('agent-bubble').getAttribute('data-key'));
 
-    var canFinish = me.status === 'assigned' && me.swap !== 'pending' && !!me.mission;
+    var canFinish = me.status === 'assigned' && !!me.mission;
     $('proof').hidden = !canFinish;
     if (canFinish) buildProof();
 
-    var done = me.status !== 'assigned';
+    var done = me.status === 'done';
     $('done-card').hidden = !done;
     if (done) {
-      $('done-text').textContent = BX.t({ pending: 'thanks_pending', verified: 'done_verified', rejected: 'done_rejected', caught: 'done_caught' }[me.status]);
+      $('done-text').textContent = BX.t('done_text');
+      var list = $('done-answers');
+      list.innerHTML = '';
+      (me.answers || []).forEach(function (a) {
+        var li = document.createElement('li');
+        li.textContent = a;
+        list.appendChild(li);
+      });
+      $('done-answers-wrap').hidden = !list.children.length;
+      $('done-answers-title').textContent = BX.t('your_answers');
     }
 
-    var box = $('swap-box'), st = $('swap-status');
     var canSwap = me.status === 'assigned' && !me.swapUsed;
-    st.hidden = true;
-    if (me.swap === 'pending') { st.textContent = BX.t('swap_pending'); st.hidden = false; }
-    else if (me.swap === 'denied' && me.status === 'assigned') { st.textContent = BX.t('swap_denied'); st.hidden = false; }
-    $('swap-btn').hidden = !canSwap;
-    $('swap-hint').hidden = !canSwap;
-    box.hidden = st.hidden && !canSwap;
+    $('swap-box').hidden = !canSwap;
     resetConfirm($('swap-btn'), 'swap_btn');
     resetConfirm($('finish-btn'), 'finish_btn');
 
     var seen = BX.store.get(KEY_SEEN);
     var mark = me.id + ':' + me.status;
     if (seen !== mark) {
-      if (me.status === 'verified' && seen) BX.confetti();
+      if (me.status === 'done' && seen) BX.confetti();
       BX.store.set(KEY_SEEN, mark);
     }
   }
@@ -253,20 +244,16 @@
     var draft = proofBuiltFor ? Array.prototype.map.call(document.querySelectorAll('#proof-body input'), function (i) { return i.value; }) : readDraft();
     proofBuiltFor = key;
     var body = $('proof-body');
-    if (m.proofType === 'answers') {
-      var html = '<div class="proof-list">';
-      for (var i = 0; i < m.proofCount; i++) {
-        html += '<label>' + BX.esc(BX.t('answer_label', { i: i + 1 })) +
-          '<input class="input" type="text" maxlength="160" dir="auto" autocomplete="off" data-i="' + i + '" placeholder="' + BX.esc(BX.t('answer_placeholder')) + '"></label>';
-      }
-      body.innerHTML = html + '</div>';
-      body.querySelectorAll('input').forEach(function (inp, idx) {
-        inp.value = draft[idx] || '';
-        inp.addEventListener('input', function () { saveDraft(); $('proof-error').hidden = true; });
-      });
-    } else {
-      body.innerHTML = '<p class="note">' + BX.esc(BX.t(m.proofType === 'photo' ? 'photo_note' : 'judge_note')) + '</p>';
+    var html = '<div class="proof-list">';
+    for (var i = 0; i < m.proofCount; i++) {
+      html += '<label>' + BX.esc(BX.t('answer_label', { i: i + 1 })) +
+        '<input class="input" type="text" maxlength="160" dir="auto" autocomplete="off" data-i="' + i + '" placeholder="' + BX.esc(BX.t('answer_placeholder')) + '"></label>';
     }
+    body.innerHTML = html + '</div>';
+    body.querySelectorAll('input').forEach(function (inp, idx) {
+      inp.value = draft[idx] || '';
+      inp.addEventListener('input', function () { saveDraft(); $('proof-error').hidden = true; });
+    });
   }
 
   /* Two taps to confirm, so a stray tap never submits. */
@@ -285,22 +272,20 @@
 
   $('finish-btn').addEventListener('click', function () {
     if (busy || !me || !me.mission) return;
-    var m = me.mission, answers;
+    var m = me.mission;
     var errEl = $('proof-error');
-    if (m.proofType === 'answers') {
-      answers = Array.prototype.map.call(document.querySelectorAll('#proof-body input'), function (i) { return i.value.replace(/\s+/g, ' ').trim(); });
-      if (answers.length !== m.proofCount || answers.some(function (a) { return !a; })) {
-        errEl.textContent = BX.t('err_answers_required'); errEl.hidden = false;
-        var empty = Array.prototype.find.call(document.querySelectorAll('#proof-body input'), function (i) { return !i.value.trim(); });
-        if (empty) empty.focus();
-        return;
-      }
+    var answers = Array.prototype.map.call(document.querySelectorAll('#proof-body input'), function (i) { return i.value.replace(/\s+/g, ' ').trim(); });
+    if (answers.length !== m.proofCount || answers.some(function (a) { return !a; })) {
+      errEl.textContent = BX.t('err_answers_required'); errEl.hidden = false;
+      var empty = Array.prototype.find.call(document.querySelectorAll('#proof-body input'), function (i) { return !i.value.trim(); });
+      if (empty) empty.focus();
+      return;
     }
     errEl.hidden = true;
     var btn = $('finish-btn');
     armOrRun(btn, 'finish_btn', function () {
       busy = true; btn.disabled = true;
-      BX.api('POST', 'api/complete', { answers: answers || [] }, idHeader()).then(function (r) {
+      BX.api('POST', 'api/complete', { answers: answers }, idHeader()).then(function (r) {
         busy = false; btn.disabled = false;
         if (r.ok) { BX.store.del(KEY_DRAFT); accept(r.data.visitor); window.scrollTo({ top: 0, behavior: BX.reducedMotion ? 'auto' : 'smooth' }); return; }
         if (r.status === 404) { forget(true); return; }
@@ -317,29 +302,13 @@
       busy = true; btn.disabled = true;
       BX.api('POST', 'api/swap', {}, idHeader()).then(function (r) {
         busy = false; btn.disabled = false;
-        if (r.ok) { accept(r.data.visitor); return; }
+        if (r.ok) { BX.store.del(KEY_DRAFT); accept(r.data.visitor); return; }
         if (r.status === 404) { forget(true); return; }
         BX.toast(BX.errText(r), 'error');
         if (r.status === 409) loadMe(false);
       });
     });
   });
-
-  /* ---------- Light polling (small responses, paused in background) ---------- */
-  function startPoll() {
-    stopPoll();
-    pollTimer = setInterval(function () {
-      if (document.hidden || !me || busy) return;
-      BX.api('GET', 'api/me', undefined, idHeader()).then(function (r) {
-        if (r.status === 404) { forget(true); return; }
-        if (!r.ok) return;
-        var v = r.data.visitor;
-        var changed = v.status !== me.status || v.swap !== me.swap || (v.mission && me.mission && v.mission.id !== me.mission.id);
-        if (changed) accept(v);
-      });
-    }, 12000);
-  }
-  function stopPoll() { clearInterval(pollTimer); pollTimer = null; }
 
   init();
 })();

@@ -1,7 +1,7 @@
 {
   "name": "boss-secret-letters",
   "version": "1.0.0",
-  "description": "The Boss's Secret Letters (رسائل الباس السرية) — icebreaker game for the BrainerX open doors, 20.12.2026",
+  "description": "The Boss's Secret Letters (رسائل المدير السرية) — icebreaker game for the BrainerX open doors, 20.12.2026",
   "main": "server.js",
   "private": true,
   "license": "UNLICENSED",

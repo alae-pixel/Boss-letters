@@ -1,4 +1,4 @@
-/* common.js — storage, language, API calls and all inline SVG drawings. Shared by visitor and admin pages. */
+/* common.js — storage, language, API calls and all inline SVG drawings. Used by the visitor page. */
 (function () {
   'use strict';
 

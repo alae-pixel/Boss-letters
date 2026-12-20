@@ -1,7 +1,7 @@
 'use strict';
 /*
  * The Boss's Secret Letters — BrainerX open doors, 20.12.2026
- * Express server, no database: everything lives in data.json (atomic writes + in-process lock).
+ * Express server (visitors only), no database: everything lives in data.json (atomic writes + in-process lock).
  */
 const express = require('express');
 const fs = require('fs');
@@ -13,11 +13,9 @@ const Core = require('./public/js/core.js');
 
 const PORT = parseInt(process.env.PORT, 10) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'change-me-brainerx';
 const DATA_FILE = path.resolve(process.env.DATA_FILE || path.join(__dirname, 'data.json'));
 const MISSIONS_FILE = path.join(__dirname, 'missions.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const SESSION_HOURS = 12;
 
 /* ---------- Missions (edited by hand in missions.json) ---------- */
 let missions;
@@ -28,7 +26,6 @@ try {
   process.exit(1);
 }
 const missionsById = Core.missionMap(missions);
-const missionsPayload = missions.map(Core.publicMission);
 
 /* ---------- State: load, back up if corrupted ---------- */
 function fileStamp() { return new Date().toISOString().replace(/[:.]/g, '-'); }
@@ -121,31 +118,6 @@ function makeLimiter(max, windowMs) {
   };
 }
 
-function parseCookies(header) {
-  const out = {};
-  String(header || '').split(';').forEach((part) => {
-    const i = part.indexOf('=');
-    if (i > 0) {
-      const k = part.slice(0, i).trim();
-      try { out[k] = decodeURIComponent(part.slice(i + 1).trim()); } catch (_) { out[k] = ''; }
-    }
-  });
-  return out;
-}
-
-function sha(s) { return crypto.createHash('sha256').update(String(s)).digest(); }
-function passwordOk(input) { return typeof input === 'string' && crypto.timingSafeEqual(sha(input), sha(ADMIN_PASSWORD)); }
-
-const sessions = new Map(); // token -> expiry (memory only; a restart asks admins to log in again)
-function adminToken(req) {
-  const t = parseCookies(req.headers.cookie).bx_admin;
-  if (!t) return null;
-  const exp = sessions.get(t);
-  if (!exp) return null;
-  if (exp < Date.now()) { sessions.delete(t); return null; }
-  return t;
-}
-
 function visitorId(req) { return String(req.get('X-Visitor-Id') || '').slice(0, 64); }
 
 function fail(res, r) { return res.status(r.http || 400).json({ error: r.error }); }
@@ -196,80 +168,14 @@ app.post('/api/complete', wrap(async (req, res) => {
 }));
 
 app.post('/api/swap', wrap(async (req, res) => {
-  const r = await mutate((s) => Core.requestSwap(s, visitorId(req), deps()));
+  const r = await mutate((s) => Core.swapMission(s, missions, visitorId(req), deps()));
   if (r.error) return fail(res, r);
   res.json({ visitor: Core.publicVisitor(r.visitor, missionsById) });
-}));
-
-/* Admin API */
-app.post('/api/admin/login', makeLimiter(8, 60 * 1000), (req, res) => {
-  if (!passwordOk((req.body || {}).password)) return res.status(401).json({ error: 'wrong_password' });
-  const token = crypto.randomBytes(24).toString('base64url');
-  sessions.set(token, Date.now() + SESSION_HOURS * 3600 * 1000);
-  res.set('Set-Cookie', 'bx_admin=' + token + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' + SESSION_HOURS * 3600);
-  res.json({ ok: true });
-});
-
-app.post('/api/admin/logout', (req, res) => {
-  const t = parseCookies(req.headers.cookie).bx_admin;
-  if (t) sessions.delete(t);
-  res.set('Set-Cookie', 'bx_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
-  res.json({ ok: true });
-});
-
-app.use('/api/admin', (req, res, next) => {
-  if (!adminToken(req)) return res.status(401).json({ error: 'unauthorized' });
-  next();
-});
-
-app.get('/api/admin/visitors', (req, res) => {
-  const tag = Core.tag(state);
-  const wantMissions = req.query.missions === '1';
-  if (req.query.rev === tag && !wantMissions) return res.json({ rev: tag, same: true });
-  const out = { rev: tag, stats: Core.stats(state), winners: Core.winners(state), visitors: Core.adminVisitors(state) };
-  if (wantMissions) out.missions = missionsPayload;
-  res.json(out);
-});
-
-app.post('/api/admin/status', wrap(async (req, res) => {
-  const b = req.body || {};
-  const r = await mutate((s) => Core.setStatus(s, String(b.id || ''), b.status, b.guessedBy, deps()));
-  if (r.error) return fail(res, r);
-  res.json({ ok: true });
-}));
-
-app.post('/api/admin/swap', wrap(async (req, res) => {
-  const b = req.body || {};
-  if (typeof b.approve !== 'boolean') return res.status(400).json({ error: 'bad_request' });
-  const r = await mutate((s) => Core.decideSwap(s, missions, String(b.id || ''), b.approve, deps()));
-  if (r.error) return fail(res, r);
-  res.json({ ok: true });
-}));
-
-app.get('/api/admin/export.csv', (req, res) => {
-  const d = new Date();
-  const p = (n) => String(n).padStart(2, '0');
-  const name = 'boss-letters-' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + '.csv';
-  res.set('Content-Type', 'text/csv; charset=utf-8');
-  res.set('Content-Disposition', 'attachment; filename="' + name + '"');
-  res.send('\uFEFF' + Core.toCSV(state, missionsById));
-});
-
-app.post('/api/admin/reset', wrap(async (req, res) => {
-  if ((req.body || {}).confirm !== 'RESET') return res.status(400).json({ error: 'confirm_required' });
-  await withLock(async () => {
-    if (fs.existsSync(DATA_FILE)) await fsp.copyFile(DATA_FILE, sideFile('backup'));
-    state = Core.emptyState();
-    await saveState();
-  });
-  res.json({ ok: true });
 }));
 
 app.use('/api', (req, res) => res.status(404).json({ error: 'not_found' }));
 
 /* Pages */
-app.use((req, res, next) => (req.path === '/admin/' ? res.redirect(301, '/admin') : next()));
-app.get('/admin', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'admin.html')));
 app.use(express.static(PUBLIC_DIR, { index: 'index.html', maxAge: '10m' }));
 app.use((req, res) => res.status(404).sendFile(path.join(PUBLIC_DIR, 'index.html')));
 
@@ -295,8 +201,7 @@ withLock(saveState).then(() => {
     console.log('\n🐾  The Boss\'s Secret Letters is running');
     console.log('    ' + loaded.note + ' · ' + missions.length + ' missions');
     console.log('    This laptop:  http://localhost:' + PORT);
-    localIPs().forEach((ip) => console.log('    Visitors:     http://' + ip + ':' + PORT + '      Admin: http://' + ip + ':' + PORT + '/admin'));
-    if (ADMIN_PASSWORD === 'change-me-brainerx') console.log('\n    [!] ADMIN_PASSWORD is not set — using the default. Set it before the event.');
+    localIPs().forEach((ip) => console.log('    Visitors:     http://' + ip + ':' + PORT));
     console.log('');
   });
   const stop = () => {

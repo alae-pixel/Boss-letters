@@ -18,7 +18,7 @@
 <main class="wrap">
   <!-- Loading -->
   <section id="screen-loading" class="screen">
-    <div class="loader"><div data-svg="pawRow"></div><p data-i18n="loading">الباس راهو يجيب رسالتك…</p></div>
+    <div class="loader"><div data-svg="pawRow"></div><p data-i18n="loading">المدير راهو يجيب رسالتك…</p></div>
   </section>
 
   <!-- 1. Welcome -->
@@ -102,10 +102,15 @@
       <button id="finish-btn" class="btn btn-primary btn-big" type="button" data-i18n="finish_btn"></button>
     </section>
 
-    <section id="done-card" class="card paper done-card" hidden><p id="done-text"></p></section>
+    <section id="done-card" class="card paper done-card" hidden>
+      <p id="done-text"></p>
+      <div id="done-answers-wrap" class="done-answers" hidden>
+        <h3 id="done-answers-title"></h3>
+        <ol id="done-answers"></ol>
+      </div>
+    </section>
 
     <section id="swap-box" class="swap-box" hidden>
-      <p id="swap-status" class="swap-status" hidden></p>
       <button id="swap-btn" class="btn btn-ghost" type="button" data-i18n="swap_btn"></button>
       <p id="swap-hint" data-i18n="swap_hint"></p>
     </section>
